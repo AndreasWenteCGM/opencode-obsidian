@@ -11,16 +11,20 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
-    
+
+    outputs:
+      version: ${{ steps.get_version.outputs.version }}
+      bundled_opencode_version: ${{ steps.bundled_version.outputs.bundled_opencode_version }}
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-      
+
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
         with:
           bun-version: latest
-      
+
       - name: Cache Bun dependencies
         uses: actions/cache@v4
         with:
@@ -28,17 +32,17 @@ jobs:
           key: ${{ runner.os }}-bun-${{ hashFiles('**/bun.lock') }}
           restore-keys: |
             ${{ runner.os }}-bun-
-      
+
       - name: Install dependencies
         run: bun install
-      
+
       - name: Extract version from tag
         id: get_version
         run: |
           VERSION=${GITHUB_REF#refs/tags/v}
           echo "version=$VERSION" >> $GITHUB_OUTPUT
           echo "Extracted version: $VERSION"
-      
+
       - name: Verify manifest version matches tag
         run: |
           MANIFEST_VERSION=$(jq -r '.version' manifest.json)
@@ -48,10 +52,22 @@ jobs:
             exit 1
           fi
           echo "✓ manifest.json version matches tag: $TAG_VERSION"
-      
+
+      - name: Read BUNDLED_OPENCODE_VERSION
+        id: bundled_version
+        run: |
+          # Single source of truth: src/bundled-opencode-version.ts
+          BUNDLED=$(grep -oE '"[0-9]+\.[0-9]+\.[0-9]+"' src/bundled-opencode-version.ts | head -1 | tr -d '"')
+          if [ -z "$BUNDLED" ]; then
+            echo "Error: could not extract BUNDLED_OPENCODE_VERSION from src/bundled-opencode-version.ts"
+            exit 1
+          fi
+          echo "bundled_opencode_version=$BUNDLED" >> $GITHUB_OUTPUT
+          echo "Bundled opencode version: $BUNDLED"
+
       - name: Build plugin
         run: bun run build
-      
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v1
         with:
@@ -62,3 +78,105 @@ jobs:
             manifest.json
             main.js
             styles.css
+
+  xcopy:
+    name: Build xcopy bundles
+    needs: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+
+    env:
+      VERSION: ${{ needs.release.outputs.version }}
+      BUNDLED_OPENCODE_VERSION: ${{ needs.release.outputs.bundled_opencode_version }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install dependencies
+        run: bun install
+
+      - name: Build plugin
+        run: bun run build
+
+      - name: Download upstream opencode binaries
+        run: |
+          set -euo pipefail
+          BASE="https://github.com/sst/opencode/releases/download/v${BUNDLED_OPENCODE_VERSION}"
+          mkdir -p upstream
+          for asset in opencode-darwin-arm64.zip opencode-darwin-x64.zip opencode-windows-x64-baseline.zip opencode-windows-arm64.zip; do
+            echo "Downloading $asset"
+            curl -sSLf -o "upstream/$asset" "$BASE/$asset"
+          done
+          ls -l upstream
+
+      - name: Extract and rename binaries
+        run: |
+          set -euo pipefail
+          mkdir -p extracted/macos-arm64 extracted/macos-x64 extracted/win-x64 extracted/win-arm64
+
+          unzip -j -o upstream/opencode-darwin-arm64.zip -d extracted/macos-arm64
+          unzip -j -o upstream/opencode-darwin-x64.zip -d extracted/macos-x64
+          unzip -j -o upstream/opencode-windows-x64-baseline.zip -d extracted/win-x64
+          unzip -j -o upstream/opencode-windows-arm64.zip -d extracted/win-arm64
+
+          # Locate and rename the actual binary in each archive.
+          MACOS_ARM=$(find extracted/macos-arm64 -maxdepth 1 -type f \( -name 'opencode' -o -name 'opencode-*' \) | head -1)
+          MACOS_X64=$(find extracted/macos-x64 -maxdepth 1 -type f \( -name 'opencode' -o -name 'opencode-*' \) | head -1)
+          WIN_X64=$(find extracted/win-x64 -maxdepth 1 -type f -name 'opencode*.exe' | head -1)
+          WIN_ARM=$(find extracted/win-arm64 -maxdepth 1 -type f -name 'opencode*.exe' | head -1)
+
+          if [ -z "$MACOS_ARM" ] || [ -z "$MACOS_X64" ] || [ -z "$WIN_X64" ] || [ -z "$WIN_ARM" ]; then
+            echo "Error: failed to locate one of the upstream binaries after extraction"
+            ls -laR extracted
+            exit 1
+          fi
+
+          mv "$MACOS_ARM" extracted/opencode-arm64
+          mv "$MACOS_X64" extracted/opencode-x64
+          mv "$WIN_X64"   extracted/opencode-x64.exe
+          mv "$WIN_ARM"   extracted/opencode-arm64.exe
+
+          chmod +x extracted/opencode-arm64 extracted/opencode-x64
+
+      - name: Assemble macOS xcopy bundle
+        run: |
+          set -euo pipefail
+          ROOT="dist/macos/opencode-obsidian"
+          mkdir -p "$ROOT/bin" "$ROOT/config"
+          cp manifest.json main.js styles.css "$ROOT/"
+          cp extracted/opencode-arm64 "$ROOT/bin/opencode-arm64"
+          cp extracted/opencode-x64   "$ROOT/bin/opencode-x64"
+          chmod +x "$ROOT/bin/opencode-arm64" "$ROOT/bin/opencode-x64"
+          cp bundle/config/opencode.template.json "$ROOT/config/opencode.template.json"
+          (cd dist/macos && zip -r "../../opencode-obsidian-macos-v${VERSION}.zip" opencode-obsidian)
+          ls -l "opencode-obsidian-macos-v${VERSION}.zip"
+
+      - name: Assemble Windows xcopy bundle
+        run: |
+          set -euo pipefail
+          ROOT="dist/windows/opencode-obsidian"
+          mkdir -p "$ROOT/bin" "$ROOT/config"
+          cp manifest.json main.js styles.css "$ROOT/"
+          cp extracted/opencode-x64.exe   "$ROOT/bin/opencode-x64.exe"
+          cp extracted/opencode-arm64.exe "$ROOT/bin/opencode-arm64.exe"
+          cp bundle/config/opencode.template.json "$ROOT/config/opencode.template.json"
+          (cd dist/windows && zip -r "../../opencode-obsidian-windows-v${VERSION}.zip" opencode-obsidian)
+          ls -l "opencode-obsidian-windows-v${VERSION}.zip"
+
+      - name: Upload xcopy bundles to release
+        uses: softprops/action-gh-release@v1
+        with:
+          name: ${{ env.VERSION }}
+          prerelease: true
+          token: ${{ secrets.GITHUB_TOKEN }}
+          files: |
+            opencode-obsidian-macos-v${{ env.VERSION }}.zip
+            opencode-obsidian-windows-v${{ env.VERSION }}.zip

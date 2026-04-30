@@ -2,4 +2,6 @@
 /node_modules
 /data.json
 /main.js
-
+/runtime/
+opencode.template.json
+deploy-test-vault.sh

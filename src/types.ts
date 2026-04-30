@@ -13,6 +13,10 @@ export interface OpenCodeSettings {
   maxSelectionLength: number;
   customCommand: string;
   useCustomCommand: boolean;
+  preferBundledBinary: boolean;
+  useBundledConfig: boolean;
+  bundledProviderApiKey: string;
+  bundledProviderBaseUrl: string;
 }
 
 export const DEFAULT_SETTINGS: OpenCodeSettings = {
@@ -28,6 +32,10 @@ export const DEFAULT_SETTINGS: OpenCodeSettings = {
   maxSelectionLength: 2000,
   customCommand: "",
   useCustomCommand: false,
+  preferBundledBinary: false,
+  useBundledConfig: true,
+  bundledProviderApiKey: "",
+  bundledProviderBaseUrl: "",
 };
 
 export const OPENCODE_VIEW_TYPE = "opencode-view";

@@ -1,9 +1,11 @@
 import { App, Plugin, PluginSettingTab, Setting, Notice } from "obsidian";
 import { existsSync, statSync } from "fs";
 import { homedir } from "os";
+import * as nodePath from "path";
 import { OpenCodeSettings, ViewLocation } from "../types";
 import { ServerManager } from "../server/ServerManager";
 import { ExecutableResolver } from "../server/ExecutableResolver";
+import { BUNDLED_OPENCODE_VERSION } from "../bundled-opencode-version";
 
 function expandTilde(path: string): string {
   if (path === "~") {
@@ -23,7 +25,8 @@ export class OpenCodeSettingTab extends PluginSettingTab {
     plugin: Plugin,
     private settings: OpenCodeSettings,
     private serverManager: ServerManager,
-    private onSettingsChange: () => Promise<void>
+    private onSettingsChange: () => Promise<void>,
+    private pluginDir: string = ""
   ) {
     super(app, plugin);
   }
@@ -121,18 +124,23 @@ export class OpenCodeSettingTab extends PluginSettingTab {
         button
           .setButtonText("Autodetect")
           .onClick(async () => {
-            const detectedPath = ExecutableResolver.resolve("opencode");
-            if (detectedPath && detectedPath !== "opencode") {
-              this.settings.opencodePath = detectedPath;
+            const detected = ExecutableResolver.resolve("opencode");
+            if (detected.path && detected.path !== "opencode") {
+              this.settings.opencodePath = detected.path;
               await this.onSettingsChange();
               // Refresh the text input
               this.display();
-              new Notice(`OpenCode executable found at ${detectedPath}`);
+              new Notice(`OpenCode executable found at ${detected.path}`);
             } else {
               new Notice("Could not find opencode. Please check your installation.");
             }
           });
       });
+
+      // Bundled binary + bundled config controls live under the same
+      // "Server Configuration" section, gated to non-custom-command mode
+      // since they only affect the path-mode spawn.
+      this.renderBundledSection(containerEl);
     }
 
     new Setting(containerEl)
@@ -235,6 +243,142 @@ export class OpenCodeSettingTab extends PluginSettingTab {
 
     const statusContainer = containerEl.createDiv({ cls: "opencode-settings-status" });
     this.renderServerStatus(statusContainer);
+  }
+
+  /**
+   * Render the bundled-binary / bundled-config controls. Only called
+   * when "Use custom command" is OFF (path mode), since these options
+   * only affect path-mode spawns.
+   */
+  private renderBundledSection(containerEl: HTMLElement): void {
+    new Setting(containerEl)
+      .setName("Prefer bundled binary")
+      .setDesc(
+        "When enabled, the plugin uses its bundled opencode binary even if the executable path field above points at a system install. Disabling this falls back to the explicit path or a system PATH search and never uses the bundled binary."
+      )
+      .addToggle((toggle) =>
+        toggle.setValue(this.settings.preferBundledBinary).onChange(async (value) => {
+          this.settings.preferBundledBinary = value;
+          await this.onSettingsChange();
+          this.display();
+        })
+      );
+
+    const binaryStatus = containerEl.createDiv({ cls: "opencode-settings-bundled-status" });
+    const bundledBinary = this.pluginDir
+      ? ExecutableResolver.bundledBinaryPath(this.pluginDir)
+      : null;
+    if (bundledBinary) {
+      binaryStatus.setText(
+        `Bundled binary detected: opencode v${BUNDLED_OPENCODE_VERSION}`
+      );
+    } else {
+      binaryStatus.setText("No bundled binary found in this plugin folder.");
+    }
+
+    // Hint: when the toggle is ON and bundled is present, the
+    // executable-path field above is ignored. Make this visible so
+    // users don't think the plugin lost their setting (see D3).
+    if (
+      this.settings.preferBundledBinary &&
+      bundledBinary &&
+      this.settings.opencodePath &&
+      this.settings.opencodePath !== "opencode"
+    ) {
+      const note = containerEl.createDiv({ cls: "opencode-settings-bundled-status" });
+      note.setText(
+        "Note: the bundled binary takes precedence — the executable path above is currently ignored. Disable this toggle to use it."
+      );
+    }
+
+    // Warning: with the toggle off, the bundled binary is NOT used as a
+    // fallback (see design.md D3 — hard switch). If the configured path
+    // is a bare name and the system search comes up empty, the spawn
+    // will fail with ENOENT. Surface that BEFORE the user clicks Start.
+    if (!this.settings.preferBundledBinary) {
+      const resolved = ExecutableResolver.resolve(
+        this.settings.opencodePath,
+        this.pluginDir || undefined,
+        false
+      );
+      // The "configured value as-is" sentinel: resolve returned the
+      // exact string we passed in, it didn't pick the bundled binary,
+      // and it isn't an explicit absolute path that exists.
+      const isExistingAbsolute =
+        nodePath.isAbsolute(resolved.path) && existsSync(resolved.path);
+      const usedFallback =
+        resolved.path === this.settings.opencodePath &&
+        !resolved.isBundled &&
+        !isExistingAbsolute;
+      if (usedFallback) {
+        const warning = containerEl.createDiv({
+          cls: "opencode-settings-warning",
+        });
+        const message = bundledBinary
+          ? `No system 'opencode' was found and "Prefer bundled binary" is off, so the bundled binary will NOT be used. Either enable the toggle above, or set an explicit OpenCode executable path.`
+          : `No system 'opencode' was found and no bundled binary is present. Set an explicit OpenCode executable path in the field above, or install opencode and click Autodetect.`;
+        warning.setText(`⚠ ${message}`);
+      }
+    }
+
+    new Setting(containerEl)
+      .setName("Use bundled provider/model config")
+      .setDesc(
+        "Render config/opencode.template.json + your API key into runtime/opencode.json and inject it via OPENCODE_CONFIG when the bundled binary is in use."
+      )
+      .addToggle((toggle) =>
+        toggle.setValue(this.settings.useBundledConfig).onChange(async (value) => {
+          this.settings.useBundledConfig = value;
+          await this.onSettingsChange();
+        })
+      );
+
+    const templateStatus = containerEl.createDiv({ cls: "opencode-settings-bundled-status" });
+    const templatePath = this.pluginDir
+      ? ExecutableResolver.templatePath(this.pluginDir)
+      : null;
+    if (templatePath) {
+      templateStatus.setText(
+        "Bundled config template detected at config/opencode.template.json"
+      );
+    } else {
+      templateStatus.setText(
+        "No bundled config template found; the bundled binary will use stock opencode config discovery."
+      );
+    }
+
+    const apiKeySetting = new Setting(containerEl)
+      .setName("Bundled provider API key")
+      .setDesc(
+        "Stored in data.json unencrypted, same as other plugin settings. Leave blank to let opencode use its normal credential discovery (auth.json, environment variables)."
+      )
+      .addText((text) => {
+        text
+          .setPlaceholder("sk-...")
+          .setValue(this.settings.bundledProviderApiKey)
+          .onChange(async (value) => {
+            this.settings.bundledProviderApiKey = value;
+            await this.onSettingsChange();
+          });
+        text.inputEl.type = "password";
+        return text;
+      });
+    void apiKeySetting;
+
+    new Setting(containerEl)
+      .setName("Bundled provider base URL")
+      .setDesc(
+        "Optional override for the provider base URL. Leave blank to use the template's default."
+      )
+      .addText((text) =>
+        text
+          .setPlaceholder("https://api.anthropic.com/v1")
+          .setValue(this.settings.bundledProviderBaseUrl)
+          .onChange(async (value) => {
+            this.settings.bundledProviderBaseUrl = value;
+            await this.onSettingsChange();
+          })
+      );
   }
 
   private async validateAndSetProjectDirectory(value: string): Promise<void> {

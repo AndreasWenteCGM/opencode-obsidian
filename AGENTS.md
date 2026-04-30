@@ -21,12 +21,21 @@ Output: `main.js` (CommonJS bundle)
 
 ```
 src/
-├── main.ts           # Plugin entry, extends Plugin
-├── types.ts          # Types and constants
-├── OpenCodeView.ts   # Sidebar view (ItemView) with iframe
-├── ProcessManager.ts # Server process lifecycle
-└── SettingsTab.ts    # Settings UI (PluginSettingTab)
+├── main.ts                       # Plugin entry, extends Plugin
+├── types.ts                      # Types and constants
+├── bundled-opencode-version.ts   # BUNDLED_OPENCODE_VERSION constant (single source of truth)
+├── OpenCodeView.ts               # Sidebar view (ItemView) with iframe
+├── ProcessManager.ts             # Server process lifecycle
+├── SettingsTab.ts                # Settings UI (PluginSettingTab)
+└── server/
+    ├── ExecutableResolver.ts     # Resolves system or bundled opencode binary
+    └── RuntimeConfigBuilder.ts   # Renders runtime/opencode.json from bundled template + secrets
 ```
+
+The repository also ships the bundled config template at
+`bundle/config/opencode.template.json` (committed, no secrets) which the
+release workflow copies into the xcopy ZIPs as
+`<plugin-folder>/config/opencode.template.json`.
 
 ## Coding guidelines
 

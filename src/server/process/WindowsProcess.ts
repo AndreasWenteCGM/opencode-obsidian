@@ -1,4 +1,6 @@
 import { ChildProcess, spawn, SpawnOptions } from "child_process";
+import { existsSync } from "fs";
+import { isAbsolute } from "path";
 import { OpenCodeProcess } from "./OpenCodeProcess";
 
 export class WindowsProcess implements OpenCodeProcess {
@@ -127,7 +129,18 @@ export class WindowsProcess implements OpenCodeProcess {
   }
 
   async verifyCommand(command: string): Promise<string | null> {
-    // Use 'where' command to check if executable exists in PATH
+    // Absolute paths (e.g. the bundled binary at
+    // <pluginDir>\bin\opencode-<arch>.exe) must be checked on disk —
+    // `where` only resolves names against PATH and would falsely report
+    // an existing absolute path as missing.
+    if (isAbsolute(command)) {
+      if (existsSync(command)) {
+        return null;
+      }
+      return `Executable not found at '${command}'. Check Settings → OpenCode path, or click "Autodetect"`;
+    }
+
+    // Bare names (e.g. "opencode") fall through to PATH resolution.
     try {
       await this.execAsync(`where "${command}"`);
       return null;

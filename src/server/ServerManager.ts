@@ -6,6 +6,7 @@ import { OpenCodeProcess } from "./process/OpenCodeProcess";
 import { WindowsProcess } from "./process/WindowsProcess";
 import { PosixProcess } from "./process/PosixProcess";
 import { ExecutableResolver } from "./ExecutableResolver";
+import { RuntimeConfigBuilder } from "./RuntimeConfigBuilder";
 
 export type { ServerState } from "./types";
 
@@ -16,12 +17,14 @@ export class ServerManager extends EventEmitter {
   private earlyExitCode: number | null = null;
   private settings: OpenCodeSettings;
   private projectDirectory: string;
+  private pluginDir: string;
   private processImpl: OpenCodeProcess;
 
-  constructor(settings: OpenCodeSettings, projectDirectory: string) {
+  constructor(settings: OpenCodeSettings, projectDirectory: string, pluginDir: string = "") {
     super();
     this.settings = settings;
     this.projectDirectory = projectDirectory;
+    this.pluginDir = pluginDir;
     this.processImpl =
       process.platform === "win32" ? new WindowsProcess() : new PosixProcess();
   }
@@ -64,7 +67,8 @@ export class ServerManager extends EventEmitter {
     // Determine execution mode and resolve executable path
     let executablePath: string;
     let spawnOptions: SpawnOptions;
-    
+    let isBundled = false;
+
     if (this.settings.useCustomCommand) {
       // Custom command mode: use custom command directly with shell
       executablePath = this.settings.customCommand;
@@ -76,17 +80,48 @@ export class ServerManager extends EventEmitter {
       };
     } else {
       // Path mode: resolve executable and verify
-      executablePath = ExecutableResolver.resolve(this.settings.opencodePath);
-      
+      const resolved = ExecutableResolver.resolve(
+        this.settings.opencodePath,
+        this.pluginDir || undefined,
+        this.settings.preferBundledBinary
+      );
+      executablePath = resolved.path;
+      isBundled = resolved.isBundled;
+
       // Pre-flight check: verify executable exists (only for path mode)
       const commandError = await this.processImpl.verifyCommand(executablePath);
       if (commandError) {
         return this.setError(commandError);
       }
-      
+
+      // Build the spawn env. Note: we deliberately do NOT touch HOME,
+      // XDG_CONFIG_HOME, XDG_DATA_HOME, or any OPENCODE_DISABLE_* flag —
+      // we only optionally add OPENCODE_CONFIG when running bundled mode
+      // with a successfully rendered runtime config (see design.md D5).
+      const spawnEnv: Record<string, string | undefined> = {
+        ...process.env,
+        NODE_USE_SYSTEM_CA: "1",
+      };
+
+      let runtimeConfigPath: string | null = null;
+      if (isBundled && this.settings.useBundledConfig && this.pluginDir) {
+        runtimeConfigPath = RuntimeConfigBuilder.build({
+          pluginDir: this.pluginDir,
+          apiKey: this.settings.bundledProviderApiKey,
+          baseUrlOverride: this.settings.bundledProviderBaseUrl,
+        });
+      }
+
+      if (runtimeConfigPath) {
+        spawnEnv.OPENCODE_CONFIG = runtimeConfigPath;
+        console.log(`[OpenCode] Using bundled config: ${runtimeConfigPath}`);
+      } else {
+        console.log("[OpenCode] Using stock opencode config discovery");
+      }
+
       spawnOptions = {
         cwd: this.projectDirectory,
-        env: { ...process.env, NODE_USE_SYSTEM_CA: "1" },
+        env: spawnEnv,
         stdio: ["ignore", "pipe", "pipe"],
       };
     }

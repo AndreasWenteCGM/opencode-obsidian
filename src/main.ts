@@ -1,4 +1,5 @@
-import { Plugin, WorkspaceLeaf, Notice, EventRef, MarkdownView } from "obsidian";
+import { Plugin, WorkspaceLeaf, Notice, EventRef, MarkdownView, FileSystemAdapter } from "obsidian";
+import * as path from "path";
 import { OpenCodeSettings, DEFAULT_SETTINGS, OPENCODE_VIEW_TYPE } from "./types";
 import { OpenCodeView } from "./ui/OpenCodeView";
 import { ViewManager } from "./ui/ViewManager";
@@ -30,8 +31,9 @@ export default class OpenCodePlugin extends Plugin {
     await this.attemptAutodetect();
 
     const projectDirectory = this.getProjectDirectory();
+    const pluginDir = this.getPluginDir();
 
-    this.processManager = new ServerManager(this.settings, projectDirectory);
+    this.processManager = new ServerManager(this.settings, projectDirectory, pluginDir);
     this.processManager.on("stateChange", (state: ServerState) => {
       this.notifyStateChange(state);
     });
@@ -92,7 +94,8 @@ export default class OpenCodePlugin extends Plugin {
       this,
       this.settings,
       this.processManager,
-      () => this.saveSettings()
+      () => this.saveSettings(),
+      pluginDir
     ));
 
     this.addRibbonIcon(OPENCODE_ICON_NAME, "OpenCode", () => {
@@ -169,14 +172,14 @@ export default class OpenCodePlugin extends Plugin {
 
     console.log("[OpenCode] Attempting to autodetect opencode executable...");
 
-    const detectedPath = ExecutableResolver.resolve("opencode");
-    
+    const detected = ExecutableResolver.resolve("opencode");
+
     // Check if a different path was found (not the fallback)
-    if (detectedPath && detectedPath !== "opencode") {
-      console.log("[OpenCode] Autodetected opencode at:", detectedPath);
-      this.settings.opencodePath = detectedPath;
+    if (detected.path && detected.path !== "opencode") {
+      console.log("[OpenCode] Autodetected opencode at:", detected.path);
+      this.settings.opencodePath = detected.path;
       await this.saveData(this.settings);
-      new Notice(`OpenCode executable found at ${detectedPath}`);
+      new Notice(`OpenCode executable found at ${detected.path}`);
     } else {
       console.log("[OpenCode] Could not autodetect opencode executable");
       new Notice("Could not find opencode. Please check Settings");
@@ -270,6 +273,20 @@ export default class OpenCodePlugin extends Plugin {
 
   async ensureSessionUrl(view: OpenCodeView): Promise<void> {
     await this.viewManager.ensureSessionUrl(view);
+  }
+
+  /**
+   * Compute the absolute path of this plugin's folder under the vault.
+   * Used by the executable resolver to locate the bundled binary, and by
+   * the runtime config builder to write the rendered config.
+   */
+  getPluginDir(): string {
+    const adapter = this.app.vault.adapter;
+    if (!(adapter instanceof FileSystemAdapter)) {
+      // Mobile / unsupported adapter; bundled mode does not apply there.
+      return "";
+    }
+    return path.join(adapter.getBasePath(), this.manifest.dir ?? "");
   }
 
   getProjectDirectory(): string {
